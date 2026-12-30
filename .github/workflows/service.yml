@@ -47,7 +47,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
-      - uses: Rakshi-72/aegispay-ci/actions/java@v1
+      - uses: Rakshi-72/aegispay-ci/actions/java@991517505ad6a8d22db4abbd3e0ac469a2861e83
       - name: Maven verify
         run: |
           PROFILE=""
@@ -66,7 +66,7 @@ jobs:
             -Dsonar.projectKey="$SONAR_PROJECT" \
             -Dsonar.coverage.jacoco.xmlReportPaths=target/site/jacoco/jacoco.xml
           echo "ce_task_url=$(sed -n 's/^ceTaskUrl=//p' target/sonar/report-task.txt)" >> "$GITHUB_OUTPUT"
-      - uses: Rakshi-72/aegispay-ci/actions/coverage@v1
+      - uses: Rakshi-72/aegispay-ci/actions/coverage@991517505ad6a8d22db4abbd3e0ac469a2861e83
         if: always()
 
   sonar:
@@ -76,7 +76,7 @@ jobs:
     permissions:
       pull-requests: write
     steps:
-      - uses: Rakshi-72/aegispay-ci/actions/sonar-gate@v1
+      - uses: Rakshi-72/aegispay-ci/actions/sonar-gate@991517505ad6a8d22db4abbd3e0ac469a2861e83
         with:
           ce_task_url: ${{ needs.verify.outputs.ce_task_url }}
           sonar_token: ${{ secrets.sonar_token }}
@@ -98,7 +98,7 @@ jobs:
         with:
           repository: Rakshi-72/aegispay-platform-sdk
           path: _sdk
-      - uses: Rakshi-72/aegispay-ci/actions/java@v1
+      - uses: Rakshi-72/aegispay-ci/actions/java@991517505ad6a8d22db4abbd3e0ac469a2861e83
       - name: Package
         run: mvn -B -ntp -Dquarkus.native.enabled=false -DskipTests clean package
       - name: Build and push image
