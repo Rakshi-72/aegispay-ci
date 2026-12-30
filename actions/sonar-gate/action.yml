@@ -16,6 +16,7 @@ runs:
         SONAR_TOKEN: ${{ inputs.sonar_token }}
         SONAR_PROJECT: ${{ github.repository_owner }}_${{ github.event.repository.name }}
         PR_NUMBER: ${{ github.event.pull_request.number }}
+        HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         REPO: ${{ github.repository }}
         GH_TOKEN: ${{ github.token }}
       run: python3 "$GITHUB_ACTION_PATH/sonar_gate.py"
