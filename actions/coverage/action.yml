@@ -1,0 +1,12 @@
+name: coverage
+description: JaCoCo summary and sticky PR comment
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        REPO: ${{ github.repository }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+        SAME_REPO_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
+      run: python3 "$GITHUB_ACTION_PATH/jacoco_summary.py"

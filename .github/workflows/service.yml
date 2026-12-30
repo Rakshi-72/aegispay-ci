@@ -1,0 +1,165 @@
+name: service
+
+on:
+  workflow_call:
+    secrets:
+      deploy_token:
+        description: "PAT for aegispay-deploy (contents and pull requests: write)"
+        required: false
+      sonar_token:
+        description: "SonarCloud analysis token"
+        required: false
+
+permissions: {}
+
+jobs:
+  security:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7 # v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: fs
+          severity: HIGH,CRITICAL
+          exit-code: "1"
+          ignore-unfixed: true
+
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    outputs:
+      ce_task_url: ${{ steps.sonar.outputs.ce_task_url }}
+    permissions:
+      contents: read
+      packages: read
+      pull-requests: write
+    env:
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - uses: Rakshi-72/aegispay-ci/actions/java@v1
+      - name: Maven verify
+        run: |
+          PROFILE=""
+          if grep -q '<id>docker-it</id>' pom.xml; then PROFILE="-Pdocker-it"; fi
+          mvn -B -ntp -Dquarkus.native.enabled=false $PROFILE clean verify
+      - name: SonarCloud analysis
+        id: sonar
+        if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          SONAR_TOKEN: ${{ secrets.sonar_token }}
+          SONAR_PROJECT: ${{ github.repository_owner }}_${{ github.event.repository.name }}
+        run: |
+          mvn -B -ntp org.sonarsource.scanner.maven:sonar-maven-plugin:5.9.0.7382:sonar \
+            -Dsonar.host.url=https://sonarcloud.io \
+            -Dsonar.organization=rakshi-72 \
+            -Dsonar.projectKey="$SONAR_PROJECT" \
+            -Dsonar.coverage.jacoco.xmlReportPaths=target/site/jacoco/jacoco.xml
+          echo "ce_task_url=$(sed -n 's/^ceTaskUrl=//p' target/sonar/report-task.txt)" >> "$GITHUB_OUTPUT"
+      - uses: Rakshi-72/aegispay-ci/actions/coverage@v1
+        if: always()
+
+  sonar:
+    needs: [verify]
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+    steps:
+      - uses: Rakshi-72/aegispay-ci/actions/sonar-gate@v1
+        with:
+          ce_task_url: ${{ needs.verify.outputs.ce_task_url }}
+          sonar_token: ${{ secrets.sonar_token }}
+
+  publish:
+    needs: [security, verify]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    env:
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    outputs:
+      tag: ${{ steps.image.outputs.tag }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: Rakshi-72/aegispay-platform-sdk
+          path: _sdk
+      - uses: Rakshi-72/aegispay-ci/actions/java@v1
+      - name: Package
+        run: mvn -B -ntp -Dquarkus.native.enabled=false -DskipTests clean package
+      - name: Build and push image
+        id: image
+        env:
+          NAME: ${{ github.event.repository.name }}
+        run: |
+          TAG="${GITHUB_SHA::12}"
+          IMAGE="ghcr.io/rakshi-72/${NAME}:${TAG}"
+          echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker build -f _sdk/infra/docker/Dockerfile.jvm -t "$IMAGE" .
+          docker push "$IMAGE"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+  deploy:
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions: {}
+    env:
+      GH_TOKEN: ${{ secrets.deploy_token }}
+    steps:
+      - name: Require DEPLOY_TOKEN
+        run: |
+          if [[ -z "$GH_TOKEN" ]]; then
+            echo "::error::Add the DEPLOY_TOKEN secret to this repository"
+            exit 1
+          fi
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: Rakshi-72/aegispay-deploy
+          ref: iso
+          token: ${{ secrets.deploy_token }}
+      # iso is branch protected, so the tag bump goes through a PR that merges when checks pass.
+      - name: Open an auto-merging tag bump PR
+        env:
+          NAME: ${{ github.event.repository.name }}
+          TAG: ${{ needs.publish.outputs.tag }}
+        run: |
+          KEY="${NAME#aegispay-}"
+          KEY="${KEY%%-*}"   # aegispay-payment-edsa-svc -> payment
+          BRANCH="deploy/${KEY}"
+          TITLE="chore(deploy): ${KEY} image ${TAG}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B "$BRANCH"
+          bash scripts/bump-service-version.sh "$KEY" "$TAG"
+          git diff --quiet && exit 0
+          git commit -am "$TITLE"
+          git push --force origin "$BRANCH"
+
+          printf '%s\n' \
+            "## Summary" "Deploy ${NAME} ${TAG} to iso." \
+            "## Type of Change" "chore" \
+            "## Changes" "- Bump ${KEY} image tag to ${TAG}" \
+            "## Verification" "- Built from ${GITHUB_REPOSITORY}@${GITHUB_SHA}" \
+            "## Risk & Rollback" "Revert this PR to restore the previous tag." \
+            "## Checklist" "- [x] No secrets committed" > "$RUNNER_TEMP/body.md"
+
+          if [[ -z "$(gh pr list --head "$BRANCH" --base iso --json number --jq '.[].number')" ]]; then
+            gh pr create --head "$BRANCH" --base iso --title "$TITLE" --body-file "$RUNNER_TEMP/body.md"
+          else
+            gh pr edit "$BRANCH" --title "$TITLE" --body-file "$RUNNER_TEMP/body.md"
+          fi
+          gh pr merge "$BRANCH" --auto --squash

@@ -1,0 +1,21 @@
+name: sonar-gate
+description: Wait for this run's SonarCloud analysis and approve the PR if the quality gate passes
+inputs:
+  ce_task_url:
+    description: "Compute engine task URL from the analysis"
+    required: true
+  sonar_token:
+    description: "SonarCloud token"
+    required: true
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        CE_TASK_URL: ${{ inputs.ce_task_url }}
+        SONAR_TOKEN: ${{ inputs.sonar_token }}
+        SONAR_PROJECT: ${{ github.repository_owner }}_${{ github.event.repository.name }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+        REPO: ${{ github.repository }}
+        GH_TOKEN: ${{ github.token }}
+      run: python3 "$GITHUB_ACTION_PATH/sonar_gate.py"
