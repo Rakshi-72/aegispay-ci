@@ -1,0 +1,108 @@
+name: sdk
+
+on:
+  workflow_call:
+    secrets:
+      sonar_token:
+        description: "SonarCloud analysis token"
+        required: false
+
+permissions: {}
+
+jobs:
+  security:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7 # v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: fs
+          severity: HIGH,CRITICAL
+          exit-code: "1"
+          ignore-unfixed: true
+
+  verify:
+    name: SDK and contract verification
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      ce_task_url: ${{ steps.sonar.outputs.ce_task_url }}
+    permissions:
+      contents: read
+      packages: read
+      pull-requests: write
+    env:
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - uses: Rakshi-72/aegispay-ci/actions/java@991517505ad6a8d22db4abbd3e0ac469a2861e83
+      - uses: bufbuild/buf-setup-action@a47c93e0b1648d5651a065437926377d060baa99 # v1
+        with:
+          github_token: ${{ github.token }}
+      - name: Lint protobuf contracts
+        run: buf lint platform-contracts/proto
+      - name: Check protobuf compatibility
+        if: github.event_name == 'pull_request'
+        run: buf breaking platform-contracts/proto --against ".git#branch=origin/main,subdir=platform-contracts/proto"
+      - name: Install and run Spectral
+        run: |
+          npm install --global --no-audit --no-fund --ignore-scripts @stoplight/spectral-cli@6.17.1
+          spectral lint --ruleset platform-contracts/.spectral.yaml platform-contracts/openapi/*.yaml platform-contracts/asyncapi/*.yaml
+      - name: OpenAPI breaking-change baseline
+        if: github.event_name == 'pull_request'
+        run: echo "Enable oasdiff comparison when a tagged OpenAPI baseline is established."
+      - name: Maven build and tests
+        run: mvn -B -ntp clean install
+      - name: SonarCloud analysis with JaCoCo
+        id: sonar
+        if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          SONAR_TOKEN: ${{ secrets.sonar_token }}
+          SONAR_PROJECT: ${{ github.repository_owner }}_${{ github.event.repository.name }}
+        run: |
+          if [[ -z "$SONAR_TOKEN" ]]; then
+            echo "::error::SONAR_TOKEN is required for SonarCloud analysis"
+            exit 1
+          fi
+          REPORT="$RUNNER_TEMP/sonar-report-task.txt"
+          mvn -B -ntp org.sonarsource.scanner.maven:sonar-maven-plugin:5.9.0.7382:sonar \
+            -Dsonar.host.url=https://sonarcloud.io \
+            -Dsonar.organization=rakshi-72 \
+            -Dsonar.projectKey="$SONAR_PROJECT" \
+            -Dsonar.scanner.metadataFilePath="$REPORT" \
+            -Dsonar.coverage.jacoco.xmlReportPaths=target/site/jacoco/jacoco.xml
+          if [[ ! -s "$REPORT" ]]; then
+            echo "::error::SonarCloud did not produce scanner metadata at $REPORT"
+            exit 1
+          fi
+          CE_TASK_URL="$(sed -n 's/^ceTaskUrl=//p' "$REPORT" | head -n 1)"
+          if [[ -z "$CE_TASK_URL" ]]; then
+            echo "::error::SonarCloud scanner metadata does not contain ceTaskUrl"
+            exit 1
+          fi
+          echo "ce_task_url=$CE_TASK_URL" >> "$GITHUB_OUTPUT"
+      - uses: Rakshi-72/aegispay-ci/actions/coverage@991517505ad6a8d22db4abbd3e0ac469a2861e83
+        if: always()
+
+  sonar:
+    name: SonarCloud Quality Gate
+    needs: [verify]
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+    steps:
+      - uses: Rakshi-72/aegispay-ci/actions/sonar-gate@991517505ad6a8d22db4abbd3e0ac469a2861e83
+        with:
+          ce_task_url: ${{ needs.verify.outputs.ce_task_url }}
+          sonar_token: ${{ secrets.sonar_token }}
