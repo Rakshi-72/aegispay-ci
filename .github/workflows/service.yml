@@ -60,12 +60,27 @@ jobs:
           SONAR_TOKEN: ${{ secrets.sonar_token }}
           SONAR_PROJECT: ${{ github.repository_owner }}_${{ github.event.repository.name }}
         run: |
+          if [[ -z "$SONAR_TOKEN" ]]; then
+            echo "::error::SONAR_TOKEN is required for SonarCloud analysis"
+            exit 1
+          fi
+          REPORT="$RUNNER_TEMP/sonar-report-task.txt"
           mvn -B -ntp org.sonarsource.scanner.maven:sonar-maven-plugin:5.9.0.7382:sonar \
             -Dsonar.host.url=https://sonarcloud.io \
             -Dsonar.organization=rakshi-72 \
             -Dsonar.projectKey="$SONAR_PROJECT" \
+            -Dsonar.scanner.metadataFilePath="$REPORT" \
             -Dsonar.coverage.jacoco.xmlReportPaths=target/site/jacoco/jacoco.xml
-          echo "ce_task_url=$(sed -n 's/^ceTaskUrl=//p' target/sonar/report-task.txt)" >> "$GITHUB_OUTPUT"
+          if [[ ! -s "$REPORT" ]]; then
+            echo "::error::SonarCloud scanner metadata file missing: $REPORT"
+            exit 1
+          fi
+          CE_TASK_URL="$(sed -n 's/^ceTaskUrl=//p' "$REPORT" | head -n 1)"
+          if [[ -z "$CE_TASK_URL" ]]; then
+            echo "::error::SonarCloud scanner metadata has no ceTaskUrl"
+            exit 1
+          fi
+          echo "ce_task_url=$CE_TASK_URL" >> "$GITHUB_OUTPUT"
       - uses: Rakshi-72/aegispay-ci/actions/coverage@991517505ad6a8d22db4abbd3e0ac469a2861e83
         if: always()
 
@@ -141,13 +156,25 @@ jobs:
           KEY="${KEY%%-*}"   # aegispay-payment-edsa-svc -> payment
           BRANCH="deploy/${KEY}"
           TITLE="chore(deploy): ${KEY} image ${TAG}"
+          set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git checkout -B "$BRANCH"
+          git fetch origin iso
+          git checkout -B "$BRANCH" origin/iso
           bash scripts/bump-service-version.sh "$KEY" "$TAG"
-          git diff --quiet && exit 0
-          git commit -am "$TITLE"
-          git push --force origin "$BRANCH"
+          if git diff --quiet -- Chart.yaml values-default.yaml; then
+            echo "No image tag change for $KEY; skipping deployment PR."
+            exit 0
+          fi
+          git add Chart.yaml values-default.yaml
+          git commit -m "$TITLE"
+
+          REMOTE_SHA="$(git ls-remote --heads origin "$BRANCH" | awk 'NR == 1 { print $1 }')"
+          if [[ -n "$REMOTE_SHA" ]]; then
+            git push --force-with-lease="refs/heads/$BRANCH:$REMOTE_SHA" origin "$BRANCH"
+          else
+            git push origin "$BRANCH"
+          fi
 
           printf '%s\n' \
             "## Summary" "Deploy ${NAME} ${TAG} to iso." \
