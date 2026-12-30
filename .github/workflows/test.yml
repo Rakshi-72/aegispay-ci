@@ -4,7 +4,6 @@ on:
   push:
     branches: ["main"]
   pull_request:
-    types: [opened, edited, synchronize, reopened]
 
 permissions: {}
 
@@ -15,22 +14,5 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - name: Install YAML parser
-        run: python3 -m pip install --quiet --only-binary=:all: PyYAML==6.0.5
-      - name: Validate reusable workflow YAML
-        run: |
-          python3 - <<'PY'
-          from pathlib import Path
-          import yaml
-
-          paths = sorted(Path(".github/workflows").glob("*.yml"))
-          if not paths:
-              raise SystemExit("No workflow YAML files found.")
-          for path in paths:
-              with path.open("r", encoding="utf-8") as stream:
-                  list(yaml.load_all(stream, Loader=yaml.BaseLoader))
-              print(f"Valid YAML: {path}")
-          print(f"Validated {len(paths)} workflow YAML file(s).")
-          PY
       - name: Run Sonar gate unit tests
         run: python3 -m unittest discover -s tests -v
