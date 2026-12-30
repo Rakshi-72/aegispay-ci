@@ -38,7 +38,14 @@ if not analysis_id:
     sys.exit(1)
 
 qg_url = f"https://sonarcloud.io/api/qualitygates/project_status?analysisId={analysis_id}"
-status = get_json(qg_url).get("projectStatus", {}).get("status")
+status = None
+for attempt in range(1, 6):
+    try:
+        status = get_json(qg_url).get("projectStatus", {}).get("status")
+        break
+    except Exception as exc:
+        print(f"[attempt {attempt}] Error reading Quality Gate: {exc}")
+        time.sleep(5)
 print(f"SonarCloud Quality Gate for {project} PR #{pr} (analysisId={analysis_id}): {status}")
 if status != "OK":
     msg = (
@@ -52,8 +59,11 @@ if status != "OK":
     sys.exit(1)
 
 msg = f"SonarCloud Quality Gate **PASSED (OK)** for PR #{pr} (analysis `{analysis_id}`). Dashboard: {dashboard}"
+# Pin the approval to the analyzed commit, so a newer push is never approved by this run.
+head_sha = os.environ["HEAD_SHA"]
 res = subprocess.run(
-    ["gh", "pr", "review", pr, "-R", repo, "--approve", "--body", msg],
+    ["gh", "api", "-X", "POST", f"repos/{repo}/pulls/{pr}/reviews",
+     "-f", "event=APPROVE", "-f", f"commit_id={head_sha}", "-f", f"body={msg}"],
     capture_output=True,
     text=True,
 )
